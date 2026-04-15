@@ -1,0 +1,1066 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>BizarreBeasts Dentist</title>
+<link href="https://fonts.googleapis.com/css2?family=Slackey&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #e8f4f8; font-family: 'Slackey', cursive; display: flex; justify-content: center; align-items: center; height: 100dvh; overflow: hidden; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  canvas { display: block; max-width: 100vw; max-height: 100dvh; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const DPR = Math.min(window.devicePixelRatio || 1, 3);
+let W, H;
+
+function resize() {
+  W = Math.min(window.innerWidth, 500);
+  H = Math.min(window.innerHeight, 900);
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// Game state
+let state = 'title'; // title, play, patientDone, celebrate
+let currentPatient = 0;
+let selectedTool = -1;
+let problems = [];
+let solvedCount = 0;
+let totalProblems = 0;
+let sparkles = [];
+let particles = [];
+let starRatings = [];
+let patientStartTime = 0;
+let beforeSnapshot = null;
+let showBefore = false;
+let beforeTimer = 0;
+let rinseDone = false;
+
+// Tool constants
+const TOOLS = ['Brush', 'Drill', 'Floss', 'Fill', 'Braces', 'Rinse'];
+const TOOL_COLORS = ['#4488ff', '#aab0b5', '#ffffff', '#c0c0c0', '#888899', '#44cc66'];
+
+// Teeth layout
+const UPPER_COUNT = 10;
+const LOWER_COUNT = 10;
+let teeth = [];
+
+function buildTeeth() {
+  teeth = [];
+  const mouthX = W * 0.1;
+  const mouthW = W * 0.8;
+  const upperY = H * 0.18;
+  const lowerY = H * 0.42;
+  const tW = mouthW / UPPER_COUNT - 4;
+  const tH = 38;
+  for (let i = 0; i < UPPER_COUNT; i++) {
+    const x = mouthX + i * (mouthW / UPPER_COUNT) + 2;
+    teeth.push({ x, y: upperY, w: tW, h: tH, row: 'upper', idx: i, origX: x, origAngle: 0, angle: 0 });
+  }
+  for (let i = 0; i < LOWER_COUNT; i++) {
+    const x = mouthX + i * (mouthW / LOWER_COUNT) + 2;
+    teeth.push({ x, y: lowerY, w: tW, h: tH, row: 'lower', idx: i, origX: x, origAngle: 0, angle: 0 });
+  }
+}
+
+// Problem types: 'yellow', 'cavity', 'food', 'crooked'
+function setupPatient(pIdx) {
+  buildTeeth();
+  problems = [];
+  selectedTool = -1;
+  sparkles = [];
+  particles = [];
+  showBefore = false;
+  rinseDone = false;
+
+  const addP = (tIdx, type) => {
+    problems.push({ toothIdx: tIdx, type, progress: 0, drilled: false });
+  };
+
+  if (pIdx === 0) {
+    [0,1,3,5,7,10,12,14,16,18].forEach(i => addP(i, 'yellow'));
+  } else if (pIdx === 1) {
+    [1,4,6,8,11,15,17].forEach(i => addP(i, 'yellow'));
+    [2,5,9,13,16].forEach(i => addP(i, 'food'));
+  } else if (pIdx === 2) {
+    [0,3,6,10,14,18].forEach(i => addP(i, 'yellow'));
+    [2,7,12,17].forEach(i => addP(i, 'cavity'));
+  } else if (pIdx === 3) {
+    [1,5,8,11,15].forEach(i => addP(i, 'yellow'));
+    [3,9,13,19].forEach(i => addP(i, 'crooked'));
+    teeth[3].angle = 0.2; teeth[9].angle = -0.25;
+    teeth[13].angle = 0.18; teeth[19].angle = -0.22;
+    teeth[3].x += 5; teeth[9].x -= 4;
+    teeth[13].x += 6; teeth[19].x -= 5;
+  } else if (pIdx === 4) {
+    [0,2,5,8,11,14,17].forEach(i => addP(i, 'yellow'));
+    [3,12,16].forEach(i => addP(i, 'cavity'));
+    [1,6,10,15].forEach(i => addP(i, 'food'));
+    [4,9,18].forEach(i => addP(i, 'crooked'));
+    teeth[4].angle = 0.22; teeth[9].angle = -0.2;
+    teeth[18].angle = 0.25;
+    teeth[4].x += 5; teeth[9].x -= 4; teeth[18].x += 4;
+  }
+
+  totalProblems = problems.length;
+  solvedCount = 0;
+  patientStartTime = Date.now();
+  beforeSnapshot = null;
+}
+
+function getUnsolved() {
+  return problems.filter(p => p.progress < 1);
+}
+
+// --- Drawing ---
+function drawMouth() {
+  const mx = W * 0.05, my = H * 0.08;
+  const mw = W * 0.9, mh = H * 0.52;
+
+  // Mouth opening
+  ctx.fillStyle = '#3a1520';
+  ctx.beginPath();
+  ctx.roundRect(mx, my, mw, mh, 20);
+  ctx.fill();
+
+  // Tongue
+  ctx.fillStyle = '#e05080';
+  ctx.beginPath();
+  ctx.ellipse(W / 2, H * 0.48, mw * 0.3, 30, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#d04070';
+  ctx.beginPath();
+  ctx.ellipse(W / 2, H * 0.47, mw * 0.15, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Upper gums
+  ctx.fillStyle = '#ff8ea8';
+  ctx.beginPath();
+  ctx.roundRect(mx + 10, my + 5, mw - 20, 55, [15, 15, 0, 0]);
+  ctx.fill();
+
+  // Lower gums
+  ctx.fillStyle = '#ff8ea8';
+  ctx.beginPath();
+  ctx.roundRect(mx + 10, H * 0.42 - 5, mw - 20, 55, [0, 0, 15, 15]);
+  ctx.fill();
+
+  // Draw teeth
+  for (let i = 0; i < teeth.length; i++) {
+    drawTooth(teeth[i], i);
+  }
+}
+
+function drawTooth(t, idx) {
+  ctx.save();
+  ctx.translate(t.x + t.w / 2, t.y + t.h / 2);
+  ctx.rotate(t.angle);
+
+  // Base tooth color
+  let color = '#ffffff';
+  const yProb = problems.find(p => p.toothIdx === idx && p.type === 'yellow');
+  if (yProb && yProb.progress < 1) {
+    const r = 1 - yProb.progress;
+    const cr = Math.round(255 - r * 40);
+    const cg = Math.round(255 - r * 80);
+    const cb = Math.round(255 - r * 100);
+    color = `rgb(${cr},${cg},${cb})`;
+  }
+
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  const rad = t.row === 'upper' ? [6, 6, 2, 2] : [2, 2, 6, 6];
+  ctx.roundRect(-t.w / 2, -t.h / 2, t.w, t.h, rad);
+  ctx.fill();
+  ctx.strokeStyle = '#ddd';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Cavity
+  const cavProb = problems.find(p => p.toothIdx === idx && p.type === 'cavity');
+  if (cavProb && cavProb.progress < 1) {
+    if (!cavProb.drilled) {
+      ctx.fillStyle = `rgba(40,20,10,${0.8 * (1 - cavProb.progress)})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, t.w * 0.25, t.h * 0.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = `rgba(60,30,15,${0.5 * (1 - cavProb.progress)})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, t.w * 0.22, t.h * 0.17, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  if (cavProb && cavProb.progress >= 1) {
+    ctx.fillStyle = '#c8c8cc';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, t.w * 0.2, t.h * 0.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Braces wire
+  const brProb = problems.find(p => p.toothIdx === idx && p.type === 'crooked');
+  if (brProb && brProb.progress >= 1) {
+    ctx.fillStyle = '#8888aa';
+    ctx.fillRect(-t.w * 0.35, -2.5, t.w * 0.7, 5);
+    ctx.fillStyle = '#9999bb';
+    ctx.beginPath(); ctx.arc(0, 0, 3, 0, Math.PI * 2); ctx.fill();
+    // Wire extending to neighbors
+    ctx.strokeStyle = '#8888aa';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-t.w / 2 - 3, 0);
+    ctx.lineTo(t.w / 2 + 3, 0);
+    ctx.stroke();
+  }
+
+  // Gleam on clean teeth
+  if (isToothFullyClean(idx)) {
+    const gleamT = (Date.now() % 2000) / 2000;
+    const gx = -t.w / 2 + gleamT * t.w;
+    ctx.fillStyle = `rgba(255,255,255,${0.7 * Math.sin(gleamT * Math.PI)})`;
+    ctx.beginPath();
+    ctx.ellipse(gx, -t.h * 0.15, 4, t.h * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+
+  // Food between teeth
+  const foodProb = problems.find(p => p.toothIdx === idx && p.type === 'food');
+  if (foodProb && foodProb.progress < 1) {
+    const opacity = 0.9 * (1 - foodProb.progress);
+    const fx = t.x + t.w + 1;
+    const fy = t.y + t.h * 0.3;
+    ctx.fillStyle = `rgba(80,140,30,${opacity})`;
+    ctx.beginPath();
+    ctx.ellipse(fx, fy, 3, 5, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `rgba(60,120,20,${opacity * 0.8})`;
+    ctx.beginPath();
+    ctx.ellipse(fx + 1, fy + 4, 2, 3, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = `rgba(100,80,20,${opacity * 0.6})`;
+    ctx.beginPath();
+    ctx.ellipse(fx - 1, fy - 2, 2, 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function isToothFullyClean(idx) {
+  const ps = problems.filter(p => p.toothIdx === idx);
+  return ps.length > 0 && ps.every(p => p.progress >= 1);
+}
+
+function drawToolTray() {
+  const trayY = H * 0.7;
+  const trayH = H * 0.28;
+
+  ctx.fillStyle = '#f0f5f8';
+  ctx.strokeStyle = '#ccd8e0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(5, trayY, W - 10, trayH, 12);
+  ctx.fill(); ctx.stroke();
+
+  // Label
+  ctx.fillStyle = '#99aabb';
+  ctx.font = '10px Slackey';
+  ctx.textAlign = 'center';
+  ctx.fillText('DENTAL TOOLS', W / 2, trayY + 12);
+
+  const cols = 3, rows = 2;
+  const padTop = 16;
+  const bw = (W - 40) / cols;
+  const bh = (trayH - 30 - padTop) / rows;
+
+  for (let i = 0; i < 6; i++) {
+    const col = i % cols, row = Math.floor(i / cols);
+    const bx = 15 + col * bw + 5;
+    const by = trayY + padTop + 10 + row * bh + 5;
+    const bwi = bw - 10, bhi = bh - 10;
+
+    const needed = isToolNeeded(i);
+
+    ctx.fillStyle = selectedTool === i ? '#c0eeff' : (needed ? '#f8fbff' : '#eaeaea');
+    ctx.strokeStyle = selectedTool === i ? '#00aaff' : (needed ? '#aac0d0' : '#ccc');
+    ctx.lineWidth = selectedTool === i ? 3 : 1.5;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bwi, bhi, 8);
+    ctx.fill(); ctx.stroke();
+
+    // Selected glow
+    if (selectedTool === i) {
+      ctx.shadowColor = '#00aaff';
+      ctx.shadowBlur = 8;
+      ctx.strokeStyle = '#00ccff';
+      ctx.beginPath(); ctx.roundRect(bx, by, bwi, bhi, 8); ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    drawToolIcon(i, bx + bwi / 2, by + bhi * 0.4, Math.min(bwi, bhi) * 0.28);
+
+    ctx.fillStyle = selectedTool === i ? '#0088cc' : (needed ? '#445' : '#999');
+    ctx.font = `${Math.min(11, bwi * 0.13)}px Slackey`;
+    ctx.textAlign = 'center';
+    ctx.fillText(TOOLS[i], bx + bwi / 2, by + bhi * 0.85);
+  }
+}
+
+function isToolNeeded(toolIdx) {
+  if (toolIdx === 5) return getUnsolved().length === 0 && problems.length > 0 && !rinseDone;
+  if (toolIdx === 1) return problems.some(p => p.type === 'cavity' && p.progress < 1 && !p.drilled);
+  if (toolIdx === 3) return problems.some(p => p.type === 'cavity' && p.drilled && p.progress < 1);
+  const map = { 0: 'yellow', 2: 'food', 4: 'crooked' };
+  const type = map[toolIdx];
+  if (!type) return false;
+  return problems.some(p => p.type === type && p.progress < 1);
+}
+
+function drawToolIcon(idx, cx, cy, size) {
+  ctx.save();
+  const s = size;
+  if (idx === 0) { // Toothbrush
+    ctx.strokeStyle = '#4488ff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx - s, cy + s * 0.5); ctx.lineTo(cx + s * 0.3, cy - s * 0.3); ctx.stroke();
+    ctx.fillStyle = '#4488ff';
+    ctx.beginPath(); ctx.roundRect(cx + s * 0.15, cy - s * 0.7, s * 0.8, s * 0.5, 3); ctx.fill();
+    ctx.strokeStyle = '#88bbff'; ctx.lineWidth = 1.5;
+    for (let j = 0; j < 4; j++) {
+      const bx = cx + s * 0.25 + j * s * 0.17;
+      ctx.beginPath(); ctx.moveTo(bx, cy - s * 0.7); ctx.lineTo(bx, cy - s * 0.95); ctx.stroke();
+    }
+  } else if (idx === 1) { // Drill
+    ctx.strokeStyle = '#888'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(cx - s * 0.5, cy + s * 0.5); ctx.lineTo(cx + s * 0.2, cy - s * 0.2); ctx.stroke();
+    ctx.fillStyle = '#aab0b5';
+    ctx.beginPath(); ctx.arc(cx + s * 0.35, cy - s * 0.35, s * 0.22, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#777'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx + s * 0.5, cy - s * 0.5); ctx.lineTo(cx + s * 0.75, cy - s * 0.75); ctx.stroke();
+  } else if (idx === 2) { // Floss
+    ctx.strokeStyle = '#ccc'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx - s * 0.4, cy - s * 0.5); ctx.quadraticCurveTo(cx, cy + s * 0.4, cx + s * 0.4, cy - s * 0.5); ctx.stroke();
+    ctx.fillStyle = '#88bbdd';
+    ctx.beginPath(); ctx.arc(cx - s * 0.4, cy - s * 0.5, s * 0.2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx + s * 0.4, cy - s * 0.5, s * 0.2, 0, Math.PI * 2); ctx.fill();
+  } else if (idx === 3) { // Filling
+    ctx.fillStyle = '#b0b0b4';
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.15, cy - s * 0.7);
+    ctx.lineTo(cx + s * 0.15, cy - s * 0.7);
+    ctx.lineTo(cx + s * 0.3, cy + s * 0.2);
+    ctx.lineTo(cx - s * 0.3, cy + s * 0.2);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#d0d0d5';
+    ctx.beginPath(); ctx.ellipse(cx, cy + s * 0.35, s * 0.3, s * 0.2, 0, 0, Math.PI * 2); ctx.fill();
+  } else if (idx === 4) { // Braces
+    ctx.strokeStyle = '#777'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(cx - s * 0.7, cy); ctx.lineTo(cx + s * 0.7, cy); ctx.stroke();
+    for (let j = -1; j <= 1; j++) {
+      ctx.fillStyle = '#9999bb';
+      ctx.fillRect(cx + j * s * 0.4 - 4, cy - 4, 8, 8);
+      ctx.strokeStyle = '#7777aa'; ctx.lineWidth = 1;
+      ctx.strokeRect(cx + j * s * 0.4 - 4, cy - 4, 8, 8);
+    }
+  } else if (idx === 5) { // Rinse
+    ctx.fillStyle = '#44cc66';
+    ctx.beginPath(); ctx.roundRect(cx - s * 0.3, cy - s * 0.5, s * 0.6, s * 0.9, 4); ctx.fill();
+    ctx.fillStyle = '#33aa55';
+    ctx.beginPath(); ctx.roundRect(cx - s * 0.2, cy - s * 0.6, s * 0.4, s * 0.15, 2); ctx.fill();
+    ctx.fillStyle = '#66ee88';
+    ctx.beginPath(); ctx.roundRect(cx - s * 0.18, cy - s * 0.2, s * 0.36, s * 0.35, 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawProgress() {
+  const solved = problems.filter(p => p.progress >= 1).length;
+  const total = problems.length;
+  const barX = 10, barY = H * 0.63, barW = W - 20, barH = 14;
+
+  ctx.fillStyle = '#dde5ea';
+  ctx.beginPath(); ctx.roundRect(barX, barY, barW, barH, 7); ctx.fill();
+
+  if (total > 0) {
+    const pct = solved / total;
+    const gradBar = ctx.createLinearGradient(barX, 0, barX + barW * pct, 0);
+    gradBar.addColorStop(0, pct >= 1 ? '#44dd66' : '#44aaff');
+    gradBar.addColorStop(1, pct >= 1 ? '#66ff88' : '#66ccff');
+    ctx.fillStyle = gradBar;
+    ctx.beginPath(); ctx.roundRect(barX, barY, Math.max(barW * pct, barH), barH, 7); ctx.fill();
+  }
+
+  ctx.fillStyle = '#556';
+  ctx.font = '11px Slackey';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Patient ${currentPatient + 1}/5`, 12, barY - 4);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${solved}/${total} fixed`, W - 12, barY - 4);
+}
+
+function drawSparkles() {
+  for (let i = sparkles.length - 1; i >= 0; i--) {
+    const s = sparkles[i];
+    s.life -= 0.02;
+    s.x += s.vx; s.y += s.vy;
+    s.vy += 0.08;
+    if (s.life <= 0) { sparkles.splice(i, 1); continue; }
+    ctx.globalAlpha = s.life;
+    ctx.fillStyle = s.color || '#ffee44';
+    ctx.beginPath();
+    drawStar(s.x, s.y, s.size);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.life -= 0.025;
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.15;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawStar(x, y, r) {
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Date.now() * 0.003;
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    ctx.lineTo(x + Math.cos(a + 0.3) * r * 0.4, y + Math.sin(a + 0.3) * r * 0.4);
+  }
+}
+
+function addSparkle(x, y, color) {
+  for (let i = 0; i < 6; i++) {
+    sparkles.push({
+      x, y, vx: (Math.random() - 0.5) * 5, vy: (Math.random() - 0.5) * 4 - 2,
+      life: 1, size: 3 + Math.random() * 4, color: color || '#ffee44'
+    });
+  }
+}
+
+function addDrillParticles(x, y) {
+  for (let i = 0; i < 10; i++) {
+    particles.push({
+      x, y, vx: (Math.random() - 0.5) * 6, vy: -Math.random() * 5,
+      life: 1, size: 1.5 + Math.random() * 2, color: ['#eee', '#ccc', '#f0e8d0', '#ddd'][Math.floor(Math.random() * 4)]
+    });
+  }
+}
+
+function addFoodParticles(x, y) {
+  for (let i = 0; i < 8; i++) {
+    particles.push({
+      x, y, vx: (Math.random() - 0.5) * 7, vy: -Math.random() * 6 - 1,
+      life: 1, size: 2 + Math.random() * 2.5, color: ['#6a2', '#5a0', '#8c4', '#584'][Math.floor(Math.random() * 4)]
+    });
+  }
+}
+
+function addRinseSparkles() {
+  for (let i = 0; i < 40; i++) {
+    const x = W * 0.08 + Math.random() * W * 0.84;
+    const y = H * 0.1 + Math.random() * H * 0.48;
+    sparkles.push({
+      x, y, vx: (Math.random() - 0.5) * 2, vy: -Math.random() * 2.5,
+      life: 0.5 + Math.random() * 0.6, size: 2 + Math.random() * 5,
+      color: ['#aaeeff', '#ffffff', '#88ffcc', '#ccffff', '#eeffff'][Math.floor(Math.random() * 5)]
+    });
+  }
+}
+
+// --- Input ---
+let pointerDown = false;
+let lastPointer = { x: 0, y: 0 };
+
+function getPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  const touch = e.touches ? e.touches[0] : e;
+  return { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
+}
+
+function findToothAt(x, y) {
+  for (let i = 0; i < teeth.length; i++) {
+    const t = teeth[i];
+    if (x >= t.x - 4 && x <= t.x + t.w + 4 && y >= t.y - 6 && y <= t.y + t.h + 6) return i;
+  }
+  return -1;
+}
+
+function findToolAt(x, y) {
+  const trayY = H * 0.7;
+  const trayH = H * 0.28;
+  const padTop = 16;
+  if (y < trayY + padTop) return -1;
+  const cols = 3, rows = 2;
+  const bw = (W - 40) / cols;
+  const bh = (trayH - 30 - padTop) / rows;
+  const col = Math.floor((x - 15) / bw);
+  const row = Math.floor((y - trayY - padTop - 10) / bh);
+  if (col < 0 || col >= cols || row < 0 || row >= rows) return -1;
+  return row * cols + col;
+}
+
+function applyTool(x, y) {
+  const tIdx = findToothAt(x, y);
+
+  if (selectedTool === 5 && getUnsolved().length === 0 && !rinseDone) {
+    // Rinse works on the whole mouth area
+    if (y < H * 0.65) {
+      addRinseSparkles();
+      rinseDone = true;
+      setTimeout(() => finishPatient(), 800);
+      return;
+    }
+  }
+
+  if (tIdx < 0) return;
+
+  if (selectedTool === 0) { // Brush
+    const p = problems.find(pr => pr.toothIdx === tIdx && pr.type === 'yellow' && pr.progress < 1);
+    if (p) {
+      p.progress = Math.min(1, p.progress + 0.07);
+      addSparkle(x, y, '#aaddff');
+      if (p.progress >= 1) { addSparkle(x, y, '#ffffff'); addSparkle(x, y, '#ffee44'); solvedCount++; }
+    }
+  } else if (selectedTool === 1) { // Drill
+    const p = problems.find(pr => pr.toothIdx === tIdx && pr.type === 'cavity' && !pr.drilled && pr.progress < 1);
+    if (p) {
+      p.drilled = true;
+      addDrillParticles(x, y);
+      addSparkle(x, y, '#dddddd');
+    }
+  } else if (selectedTool === 2) { // Floss
+    const p = problems.find(pr => pr.toothIdx === tIdx && pr.type === 'food' && pr.progress < 1);
+    if (p) {
+      p.progress = Math.min(1, p.progress + 0.12);
+      addFoodParticles(teeth[tIdx].x + teeth[tIdx].w, teeth[tIdx].y + teeth[tIdx].h * 0.3);
+      if (p.progress >= 1) { addSparkle(x, y, '#44ff44'); solvedCount++; }
+    }
+  } else if (selectedTool === 3) { // Fill
+    const p = problems.find(pr => pr.toothIdx === tIdx && pr.type === 'cavity' && pr.drilled && pr.progress < 1);
+    if (p) {
+      p.progress = 1;
+      solvedCount++;
+      addSparkle(x, y, '#ccccdd');
+      addSparkle(x, y, '#ffffff');
+    }
+  } else if (selectedTool === 4) { // Braces
+    const p = problems.find(pr => pr.toothIdx === tIdx && pr.type === 'crooked' && pr.progress < 1);
+    if (p) {
+      p.progress = 1;
+      solvedCount++;
+      const t = teeth[tIdx];
+      t.angle = 0;
+      t.x = t.origX;
+      addSparkle(x, y, '#aaaacc');
+      addSparkle(x, y, '#ffffff');
+    }
+  }
+}
+
+function captureBeforeState() {
+  beforeSnapshot = problems.map(p => ({ ...p }));
+}
+
+function finishPatient() {
+  const elapsed = (Date.now() - patientStartTime) / 1000;
+  let stars = 3;
+  if (elapsed > 45) stars = 2;
+  if (elapsed > 75) stars = 1;
+  starRatings.push(stars);
+  state = 'patientDone';
+  showBefore = true;
+  beforeTimer = Date.now();
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const pos = getPos(e);
+  pointerDown = true;
+  lastPointer = pos;
+
+  if (state === 'title') {
+    state = 'play';
+    currentPatient = 0;
+    starRatings = [];
+    setupPatient(0);
+    captureBeforeState();
+    return;
+  }
+
+  if (state === 'patientDone') {
+    if (Date.now() - beforeTimer < 1200) return;
+    currentPatient++;
+    if (currentPatient >= 5) {
+      state = 'celebrate';
+    } else {
+      state = 'play';
+      setupPatient(currentPatient);
+      captureBeforeState();
+    }
+    return;
+  }
+
+  if (state === 'celebrate') {
+    state = 'title';
+    return;
+  }
+
+  if (state === 'play') {
+    const toolIdx = findToolAt(pos.x, pos.y);
+    if (toolIdx >= 0 && toolIdx < 6) {
+      selectedTool = toolIdx;
+      return;
+    }
+    applyTool(pos.x, pos.y);
+  }
+});
+
+canvas.addEventListener('pointermove', e => {
+  e.preventDefault();
+  if (!pointerDown || state !== 'play') return;
+  const pos = getPos(e);
+  lastPointer = pos;
+  if (selectedTool === 0 || selectedTool === 2 || selectedTool === 5) {
+    applyTool(pos.x, pos.y);
+  }
+});
+
+canvas.addEventListener('pointerup', e => { e.preventDefault(); pointerDown = false; });
+canvas.addEventListener('pointercancel', () => { pointerDown = false; });
+
+// --- Title Screen ---
+function drawTitle() {
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#e8f4f8');
+  grad.addColorStop(1, '#d0eaf5');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Tooth icon
+  const tcx = W / 2, tcy = H * 0.32;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,150,200,0.2)';
+  ctx.shadowBlur = 15;
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#88ccdd';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(tcx - 30, tcy - 40);
+  ctx.quadraticCurveTo(tcx - 42, tcy - 58, tcx - 20, tcy - 62);
+  ctx.quadraticCurveTo(tcx, tcy - 72, tcx + 20, tcy - 62);
+  ctx.quadraticCurveTo(tcx + 42, tcy - 58, tcx + 30, tcy - 40);
+  ctx.quadraticCurveTo(tcx + 36, tcy, tcx + 20, tcy + 42);
+  ctx.quadraticCurveTo(tcx + 15, tcy + 52, tcx + 10, tcy + 47);
+  ctx.quadraticCurveTo(tcx + 5, tcy + 32, tcx, tcy + 27);
+  ctx.quadraticCurveTo(tcx - 5, tcy + 32, tcx - 10, tcy + 47);
+  ctx.quadraticCurveTo(tcx - 15, tcy + 52, tcx - 20, tcy + 42);
+  ctx.quadraticCurveTo(tcx - 36, tcy, tcx - 30, tcy - 40);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+
+  // Eyes on tooth
+  ctx.fillStyle = '#334';
+  ctx.beginPath(); ctx.arc(tcx - 10, tcy - 35, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(tcx + 10, tcy - 35, 4, 0, Math.PI * 2); ctx.fill();
+  // Smile
+  ctx.strokeStyle = '#88aacc';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(tcx, tcy - 25, 12, 0.2, Math.PI - 0.2);
+  ctx.stroke();
+
+  // Sparkle on tooth
+  const sp = Date.now() % 1500 / 1500;
+  ctx.globalAlpha = Math.sin(sp * Math.PI);
+  ctx.fillStyle = '#ffee44';
+  ctx.beginPath();
+  drawStar(tcx + 15, tcy - 50, 8);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  // Title
+  ctx.fillStyle = '#2288aa';
+  ctx.font = `${Math.min(30, W * 0.07)}px Slackey`;
+  ctx.textAlign = 'center';
+  ctx.fillText('BizarreBeasts', W / 2, H * 0.52);
+  ctx.fillStyle = '#44aacc';
+  ctx.font = `${Math.min(42, W * 0.1)}px Slackey`;
+  ctx.fillText('Dentist', W / 2, H * 0.59);
+
+  // Subtitle
+  ctx.fillStyle = '#88bbcc';
+  ctx.font = `${Math.min(13, W * 0.033)}px Slackey`;
+  ctx.fillText('Fix smiles, one tooth at a time!', W / 2, H * 0.65);
+
+  // Tap to start
+  const pulse = 0.6 + 0.4 * Math.sin(Date.now() * 0.004);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#44aa88';
+  ctx.font = `${Math.min(22, W * 0.055)}px Slackey`;
+  ctx.fillText('Tap to Start', W / 2, H * 0.78);
+  ctx.globalAlpha = 1;
+
+  // Age label
+  ctx.fillStyle = '#aaccdd';
+  ctx.font = '11px Slackey';
+  ctx.fillText('A dental adventure for kids!', W / 2, H * 0.88);
+}
+
+// --- Patient Done Screen ---
+function drawPatientDone() {
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#eafff0');
+  grad.addColorStop(1, '#d0f0e0');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#228855';
+  ctx.font = `${Math.min(28, W * 0.065)}px Slackey`;
+  ctx.textAlign = 'center';
+  ctx.fillText('Great Job!', W / 2, H * 0.07);
+
+  ctx.fillStyle = '#44aa66';
+  ctx.font = `${Math.min(15, W * 0.038)}px Slackey`;
+  ctx.fillText(`Patient ${currentPatient + 1} Complete!`, W / 2, H * 0.115);
+
+  // Before and After
+  const halfW = W * 0.44;
+  const compY = H * 0.15;
+  const compH = H * 0.42;
+
+  ctx.fillStyle = '#aa5555';
+  ctx.font = `${Math.min(13, W * 0.033)}px Slackey`;
+  ctx.fillText('Before', W * 0.26, compY);
+  ctx.fillStyle = '#44aa66';
+  ctx.fillText('After', W * 0.74, compY);
+
+  drawMiniMouth(W * 0.04, compY + 8, halfW, compH - 16, beforeSnapshot, true);
+  drawMiniMouth(W * 0.52, compY + 8, halfW, compH - 16, problems, false);
+
+  // Stars
+  const stars = starRatings[starRatings.length - 1] || 0;
+  const starY = H * 0.64;
+  ctx.fillStyle = '#886';
+  ctx.font = '14px Slackey';
+  ctx.textAlign = 'center';
+  ctx.fillText('Rating:', W / 2, starY - 15);
+  for (let i = 0; i < 3; i++) {
+    const sx = W / 2 - 45 + i * 45;
+    ctx.fillStyle = i < stars ? '#ffcc00' : '#ddd';
+    ctx.font = '38px Slackey';
+    ctx.fillText('\u2605', sx, starY + 25);
+  }
+
+  ctx.fillStyle = '#66aa88';
+  ctx.font = `${Math.min(15, W * 0.04)}px Slackey`;
+  const msg = stars === 3 ? 'Perfect! Super fast!' : stars === 2 ? 'Well done!' : 'Keep practicing!';
+  ctx.fillText(msg, W / 2, H * 0.74);
+
+  // Patient descriptions
+  const descs = [
+    'Brushing basics - nice and clean!',
+    'Brushed & flossed - no more food bits!',
+    'Cavities filled - strong teeth again!',
+    'Braces on - straight and bright!',
+    'Full workup - total transformation!'
+  ];
+  ctx.fillStyle = '#88aa99';
+  ctx.font = '11px Slackey';
+  ctx.fillText(descs[currentPatient], W / 2, H * 0.80);
+
+  const pulse = 0.6 + 0.4 * Math.sin(Date.now() * 0.004);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#44aa66';
+  ctx.font = `${Math.min(20, W * 0.05)}px Slackey`;
+  ctx.fillText(currentPatient >= 4 ? 'Tap to see results!' : 'Tap for next patient!', W / 2, H * 0.9);
+  ctx.globalAlpha = 1;
+}
+
+function drawMiniMouth(mx, my, mw, mh, probs, isBefore) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(mx, my, mw, mh, 8);
+  ctx.clip();
+
+  ctx.fillStyle = '#3a1520';
+  ctx.fillRect(mx, my, mw, mh);
+
+  // Tongue
+  ctx.fillStyle = '#d04070';
+  ctx.beginPath(); ctx.ellipse(mx + mw / 2, my + mh * 0.75, mw * 0.25, mh * 0.1, 0, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = '#ff8ea8';
+  ctx.fillRect(mx, my, mw, mh * 0.18);
+  ctx.fillRect(mx, my + mh * 0.72, mw, mh * 0.28);
+
+  const cols = UPPER_COUNT;
+  const tw = mw / cols - 2;
+  const th = mh * 0.22;
+
+  for (let row = 0; row < 2; row++) {
+    for (let i = 0; i < cols; i++) {
+      const tIdx = row * cols + i;
+      const tx = mx + i * (mw / cols) + 1;
+      const ty = row === 0 ? my + mh * 0.14 : my + mh * 0.56;
+
+      const yp = probs ? probs.find(p => p.toothIdx === tIdx && p.type === 'yellow') : null;
+      const cp = probs ? probs.find(p => p.toothIdx === tIdx && p.type === 'cavity') : null;
+      const fp = probs ? probs.find(p => p.toothIdx === tIdx && p.type === 'food') : null;
+      const bp = probs ? probs.find(p => p.toothIdx === tIdx && p.type === 'crooked') : null;
+
+      let color = '#fff';
+      if (yp) {
+        const r = isBefore ? 1 : Math.max(0, 1 - yp.progress);
+        if (r > 0) color = `rgb(${255 - r * 40},${255 - r * 80},${255 - r * 100})`;
+      }
+
+      let angle = 0, ox = 0;
+      if (bp && isBefore) {
+        angle = [0.2, -0.25, 0.18, -0.22][tIdx % 4];
+        ox = [5, -4, 6, -5][tIdx % 4] * (mw / W);
+      }
+
+      ctx.save();
+      ctx.translate(tx + tw / 2 + ox, ty + th / 2);
+      ctx.rotate(angle);
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.roundRect(-tw / 2, -th / 2, tw, th, 2); ctx.fill();
+
+      if (cp) {
+        if (isBefore || cp.progress < 1) {
+          ctx.fillStyle = 'rgba(40,20,10,0.8)';
+          ctx.beginPath(); ctx.arc(0, 0, tw * 0.2, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.fillStyle = '#c8c8cc';
+          ctx.beginPath(); ctx.arc(0, 0, tw * 0.18, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      if (bp && !isBefore && bp.progress >= 1) {
+        ctx.fillStyle = '#8888aa';
+        ctx.fillRect(-tw * 0.3, -1.5, tw * 0.6, 3);
+      }
+      ctx.restore();
+
+      if (fp && (isBefore || fp.progress < 1)) {
+        ctx.fillStyle = 'rgba(80,140,30,0.8)';
+        ctx.beginPath(); ctx.arc(tx + tw + 1, ty + th * 0.3, 2, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // After gleam
+      if (!isBefore && isToothCleanInProbs(tIdx, probs)) {
+        const g = (Date.now() % 1500) / 1500;
+        ctx.globalAlpha = 0.5 * Math.sin(g * Math.PI);
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(tx + tw / 2, ty + th * 0.3, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  ctx.restore();
+
+  ctx.strokeStyle = isBefore ? '#cc8888' : '#88cc88';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 8); ctx.stroke();
+}
+
+function isToothCleanInProbs(idx, probs) {
+  if (!probs) return false;
+  const ps = probs.filter(p => p.toothIdx === idx);
+  return ps.length > 0 && ps.every(p => p.progress >= 1);
+}
+
+// --- Celebration Screen ---
+function drawCelebration() {
+  const t = Date.now() * 0.001;
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#fffbe8');
+  grad.addColorStop(1, '#ffeebb');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Confetti
+  for (let i = 0; i < 35; i++) {
+    const cx = ((i * 137.5 + t * 45) % W);
+    const cy = ((i * 89.3 + t * 55 * (0.5 + (i % 3) * 0.3)) % H);
+    ctx.fillStyle = ['#ff4466', '#44aaff', '#ffcc00', '#44dd66', '#ff88cc', '#aa66ff'][i % 6];
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(t * 2 + i);
+    ctx.fillRect(-5, -2.5, 10, 5);
+    ctx.restore();
+  }
+
+  // Crown
+  ctx.fillStyle = '#ffcc00';
+  ctx.beginPath();
+  ctx.moveTo(W / 2 - 40, H * 0.08);
+  ctx.lineTo(W / 2 - 30, H * 0.04);
+  ctx.lineTo(W / 2 - 15, H * 0.07);
+  ctx.lineTo(W / 2, H * 0.02);
+  ctx.lineTo(W / 2 + 15, H * 0.07);
+  ctx.lineTo(W / 2 + 30, H * 0.04);
+  ctx.lineTo(W / 2 + 40, H * 0.08);
+  ctx.lineTo(W / 2 + 38, H * 0.12);
+  ctx.lineTo(W / 2 - 38, H * 0.12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#ddaa00'; ctx.lineWidth = 2; ctx.stroke();
+
+  ctx.fillStyle = '#dd6600';
+  ctx.font = `${Math.min(34, W * 0.08)}px Slackey`;
+  ctx.textAlign = 'center';
+  ctx.fillText('Super Dentist!', W / 2, H * 0.19);
+
+  // Big sparkling smile
+  const smx = W / 2, smy = H * 0.33;
+  // Face circle
+  ctx.fillStyle = '#ffe8cc';
+  ctx.beginPath(); ctx.arc(smx, smy - 10, 55, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#ddbb99'; ctx.lineWidth = 2; ctx.stroke();
+  // Eyes
+  ctx.fillStyle = '#334';
+  ctx.beginPath(); ctx.arc(smx - 18, smy - 25, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(smx + 18, smy - 25, 5, 0, Math.PI * 2); ctx.fill();
+  // Eye shine
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(smx - 16, smy - 27, 2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(smx + 20, smy - 27, 2, 0, Math.PI * 2); ctx.fill();
+
+  // Lips
+  ctx.fillStyle = '#ff6688';
+  ctx.beginPath();
+  ctx.moveTo(smx - 35, smy);
+  ctx.quadraticCurveTo(smx, smy + 35, smx + 35, smy);
+  ctx.quadraticCurveTo(smx, smy + 10, smx - 35, smy);
+  ctx.fill();
+
+  // Teeth in smile
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < 7; i++) {
+    const tx = smx - 28 + i * 9;
+    ctx.beginPath(); ctx.roundRect(tx, smy + 2, 8, 12, 2); ctx.fill();
+    ctx.strokeStyle = '#eee'; ctx.lineWidth = 0.5; ctx.stroke();
+  }
+
+  // Sparkles on smile
+  for (let i = 0; i < 6; i++) {
+    const phase = t * 2.5 + i * 1.2;
+    const sx = smx - 35 + (i * 14);
+    const sy = smy + 5 + Math.sin(phase) * 6;
+    ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(phase));
+    ctx.fillStyle = '#ffee44';
+    ctx.beginPath(); drawStar(sx, sy, 5); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Star ratings summary
+  ctx.fillStyle = '#886600';
+  ctx.font = '15px Slackey';
+  ctx.textAlign = 'center';
+  ctx.fillText('Your Results:', W / 2, H * 0.50);
+
+  for (let p = 0; p < 5; p++) {
+    const py = H * 0.54 + p * 28;
+    ctx.fillStyle = '#777';
+    ctx.font = '12px Slackey';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Patient ${p + 1}:`, W * 0.18, py);
+    const stars = starRatings[p] || 0;
+    ctx.font = '18px Slackey';
+    for (let s = 0; s < 3; s++) {
+      ctx.fillStyle = s < stars ? '#ffcc00' : '#ddd';
+      ctx.textAlign = 'left';
+      ctx.fillText('\u2605', W * 0.55 + s * 22, py);
+    }
+  }
+
+  // Total
+  const total = starRatings.reduce((a, b) => a + b, 0);
+  ctx.fillStyle = '#dd6600';
+  ctx.font = '20px Slackey';
+  ctx.textAlign = 'center';
+  ctx.fillText(`Total: ${total}/15 Stars!`, W / 2, H * 0.82);
+
+  const rank = total >= 13 ? 'Master Dentist!' : total >= 10 ? 'Great Dentist!' : total >= 7 ? 'Good Dentist!' : 'Keep Practicing!';
+  ctx.fillStyle = '#aa6600';
+  ctx.font = '14px Slackey';
+  ctx.fillText(rank, W / 2, H * 0.86);
+
+  const pulse = 0.5 + 0.5 * Math.sin(Date.now() * 0.004);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#44aa66';
+  ctx.font = `${Math.min(20, W * 0.05)}px Slackey`;
+  ctx.fillText('Tap to Play Again', W / 2, H * 0.94);
+  ctx.globalAlpha = 1;
+}
+
+// --- Main Loop ---
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  if (state === 'title') {
+    drawTitle();
+  } else if (state === 'play') {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#e8f4f8');
+    grad.addColorStop(1, '#ddeef5');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    drawMouth();
+    drawSparkles();
+    drawParticles();
+    drawProgress();
+    drawToolTray();
+
+    // Hint when all problems fixed
+    if (getUnsolved().length === 0 && !rinseDone && problems.length > 0) {
+      const blink = Math.sin(Date.now() * 0.005) > 0;
+      if (blink) {
+        ctx.fillStyle = '#44aa88';
+        ctx.font = `${Math.min(13, W * 0.035)}px Slackey`;
+        ctx.textAlign = 'center';
+        ctx.fillText('Select Rinse for a final clean!', W / 2, H * 0.67 + 16);
+      }
+    }
+
+    // Show selected tool cursor hint
+    if (selectedTool >= 0 && pointerDown && lastPointer.y < H * 0.65) {
+      ctx.globalAlpha = 0.4;
+      ctx.fillStyle = TOOL_COLORS[selectedTool];
+      ctx.beginPath(); ctx.arc(lastPointer.x, lastPointer.y, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  } else if (state === 'patientDone') {
+    drawPatientDone();
+  } else if (state === 'celebrate') {
+    drawCelebration();
+  }
+
+  requestAnimationFrame(draw);
+}
+
+draw();
+</script>
+</body>
+</html>
